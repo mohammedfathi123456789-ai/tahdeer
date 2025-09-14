@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#136f99">
+
+  <title>نظام تحضير - أوفلاين</title>
+  <style>
+    :root{--primary:#136f99;--muted:#f2f6f8}
+    body{font-family:Arial,Helvetica,sans-serif;background:var(--muted);margin:0;padding:12px;color:#222}
+    .app{max-width:1200px;margin:0 auto}
+    header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+    h1{font-size:20px;margin:0;color:var(--primary)}
+    .card{background:white;padding:12px;border-radius:8px;box-shadow:0 2px 6px rgba(0,0,0,0.06);margin-bottom:12px}
+    .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    input[type="text"], select, input[type="number"]{padding:8px;border:1px solid #ddd;border-radius:6px}
+    button{background:var(--primary);color:white;border:none;padding:8px 12px;border-radius:6px;cursor:pointer}
+    button.secondary{background:#6c757d}
+    .people-list{max-height:220px;overflow:auto;margin-top:8px}
+    .person-item{display:flex;justify-content:space-between;align-items:center;padding:6px 4px;border-bottom:1px solid #f0f0f0}
+    .person-meta{font-size:14px;color:#333}
+    .controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .table-wrap{overflow:auto;background:white;border-radius:8px;padding:8px}
+    table.report{border-collapse:collapse;width:100%;min-width:800px}
+    table.report th, table.report td{border:1px solid #e0e0e0;padding:6px;text-align:center;font-size:13px}
+    table.report th.sticky{position:sticky;left:0;background:#fff;z-index:3}
+    table.report td.name{position:sticky;left:0;background:#fff;text-align:right;min-width:170px;padding-right:12px}
+    .present{background:#d4edda} /* green-ish */
+    .absent{background:#f8d7da}  /* red-ish */
+    .unknown{background:#fff}
+    .legend{display:flex;gap:8px;align-items:center;margin-top:8px}
+    .legend span{display:inline-flex;align-items:center;gap:6px;padding:6px;border-radius:6px}
+    .dot{width:16px;height:16px;border-radius:4px;display:inline-block}
+    @media print{
+      body{background:white}
+      header,.card .controls, .card input, .card button{display:none}
+      .table-wrap{box-shadow:none}
+      table.report th, table.report td{font-size:11px}
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>📋 نظام تحضير (أوفلاين) — طلاب + مدرسين</h1>
+      <div style="font-size:13px;color:#555">مصمم لشهرية، يحفظ محليًا</div>
+    </header>
+
+    <!-- إدارة الأشخاص -->
+    <section class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <strong>➕ إضافة اسم جديد</strong>
+          <div style="margin-top:8px" class="row">
+            <input id="nameInput" type="text" placeholder="اكتب الاسم" />
+            <select id="typeInput">
+              <option value="طالب">👨‍🎓 طالب</option>
+              <option value="مدرس">👨‍🏫 مدرس</option>
+            </select>
+            <button onclick="addPerson()">إضافة</button>
+            <button class="secondary" onclick="clearAll()">مسح الكل</button>
+          </div>
+        </div>
+
+        <div style="min-width:260px">
+          <strong>📅 اختر الشهر</strong>
+          <div style="margin-top:8px" class="row controls">
+            <select id="monthSelect"></select>
+            <input id="yearInput" type="number" min="2000" max="2100" style="width:90px" />
+            <button onclick="renderReport()">عرض / تحديث الجدول</button>
+            <button onclick="printReport()" title="طباعة أو حفظ كـ PDF">🖨️ طباعة</button>
+            <button onclick="exportCSV()">⬇ تصدير CSV</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:12px">
+        <strong>👥 القائمة (اضغط حذف لإزالة)</strong>
+        <div class="people-list" id="peopleList"></div>
+      </div>
+
+      <div class="legend">
+        <span><span class="dot" style="background:#d4edda"></span> حاضر</span>
+        <span><span class="dot" style="background:#f8d7da"></span> غائب</span>
+        <span><span class="dot" style="background:#fff;border:1px solid #ddd"></span> لم يتم التحديد</span>
+      </div>
+    </section>
+
+    <!-- جدول التقرير -->
+    <section class="card table-wrap" id="reportArea">
+      <div id="reportInfo" style="margin-bottom:8px;font-size:14px;color:#444"></div>
+      <div id="tableContainer"></div>
+    </section>
+  </div>
+
+  <script>
+    /***********************
+     * بيانات وتهيئة
+     ***********************/
+    const monthNames = ["يناير","فبراير","مارس","أبريل","مايو","يونيو","يوليو","أغسطس","سبتمبر","أكتوبر","نوفمبر","ديسمبر"];
+    const weekdayNames = ["أحد","اثنين","ثلاثاء","أربعاء","خميس","جمعة","سبت"];
+
+    let people = JSON.parse(localStorage.getItem("masjid_people") || "[]"); // [{name,type}]
+    // attendance stored by monthKey => { "YYYY-MM": { "personName": { "YYYY-MM-DD": true/false } } }
+    let attendanceStore = JSON.parse(localStorage.getItem("masjid_attendance") || "{}");
+
+    // تهيئة الخيارات الشهريّة
+    const monthSelect = document.getElementById("monthSelect");
+    const yearInput = document.getElementById("yearInput");
+    (function initMonthYear(){
+      const today = new Date();
+      for(let i=0;i<12;i++){
+        const opt = document.createElement("option");
+        opt.value = i;
+        opt.textContent = monthNames[i];
+        if(i === today.getMonth()) opt.selected = true;
+        monthSelect.appendChild(opt);
+      }
+      yearInput.value = today.getFullYear();
+    })();
+
+    /***********************
+     * حفظ وقراءة
+     ***********************/
+    function saveAll(){
+      localStorage.setItem("masjid_people", JSON.stringify(people));
+      localStorage.setItem("masjid_attendance", JSON.stringify(attendanceStore));
+    }
+
+    /***********************
+     * إدارة الأشخاص
+     ***********************/
+    const peopleListDiv = document.getElementById("peopleList");
+    function renderPeople(){
+      peopleListDiv.innerHTML = "";
+      if(people.length === 0){
+        peopleListDiv.innerHTML = "<div style='padding:8px;color:#777'>لا يوجد أسماء. أضف أسماء الطلاب والمدرسين.</div>";
+        return;
+      }
+      people.forEach((p, idx) => {
+        const row = document.createElement("div");
+        row.className = "person-item";
+        row.innerHTML = `<div class="person-meta">${p.name} — <small style="color:#666">${p.type}</small></div>
+                         <div><button onclick="removePerson(${idx})" class="secondary">🗑 حذف</button></div>`;
+        peopleListDiv.appendChild(row);
+      });
+    }
+
+    function addPerson(){
+      const name = document.getElementById("nameInput").value.trim();
+      const type = document.getElementById("typeInput").value;
+      if(!name){ alert("اكتب اسم الشخص"); return; }
+      // تفادي التكرار بنفس الاسم
+      if(people.some(x=>x.name === name)){
+        alert("الاسم موجود بالفعل");
+        return;
+      }
+      people.push({name,type});
+      saveAll();
+      renderPeople();
+      document.getElementById("nameInput").value = "";
+      renderReport(); // لتحديث الجدول إن كان مفتوح
+    }
+
+    function removePerson(i){
+      if(!confirm("هل تريد حذف هذا الشخص؟ سيُحذف سجل حضوره أيضاً.")) return;
+      const removed = people.splice(i,1)[0];
+      // نحذف بياناته من attendanceStore لكل الشهور
+      for(const monthKey of Object.keys(attendanceStore)){
+        if(attendanceStore[monthKey][removed.name]) delete attendanceStore[monthKey][removed.name];
+      }
+      saveAll();
+      renderPeople();
+      renderReport();
+    }
+
+    function clearAll(){
+      if(!confirm("مسح الكل؟ هذا سيحذف كل الأسماء والبيانات المحفوظة.")) return;
+      people = [];
+      attendanceStore = {};
+      saveAll();
+      renderPeople();
+      renderReport();
+    }
+
+    /***********************
+     * بناء جدول التقرير
+     ***********************/
+    function getMonthKey(year, monthZeroBased){
+      const m = (monthZeroBased+1).toString().padStart(2,"0");
+      return `${year}-${m}`; // YYYY-MM
+    }
+    function daysInMonth(year, monthZeroBased){
+      return new Date(year, monthZeroBased+1, 0).getDate();
+    }
+
+    function renderReport(){
+      const year = parseInt(yearInput.value,10);
+      const month = parseInt(monthSelect.value,10);
+      if(isNaN(year) || year < 1900){ alert("ادخل سنة صحيحة"); return; }
+
+      const monthKey = getMonthKey(year, month);
+      if(!attendanceStore[monthKey]) attendanceStore[monthKey] = {}; // ensure exists
+      saveAll();
+
+      // عنوان
+      document.getElementById("reportInfo").textContent = `عرض: ${monthNames[month]} ${year} — عدد الأيام: ${daysInMonth(year,month)}`;
+
+      // بناء الجدول
+      const days = daysInMonth(year,month);
+      const theadCols = ['الاسم','النوع'];
+      for(let d=1; d<=days; d++) theadCols.push(`${d}\n${weekdayNames[new Date(year,month,d).getDay()]}`);
+      theadCols.push('المجموع');
+
+      // بناء عنصر table
+      const table = document.createElement("table");
+      table.className = "report";
+
+      // THEAD
+      const thead = document.createElement("thead");
+      const trh = document.createElement("tr");
+      theadCols.forEach((txt, idx) => {
+        const th = document.createElement("th");
+        th.innerHTML = txt.replace("\n","<br>");
+        if(idx===0) th.className = "sticky";
+        trh.appendChild(th);
+      });
+      thead.appendChild(trh);
+      table.appendChild(thead);
+
+      // TBODY
+      const tbody = document.createElement("tbody");
+      if(people.length === 0){
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = theadCols.length;
+        td.style.textAlign = "center";
+        td.style.padding = "20px";
+        td.textContent = "لا يوجد أسماء لعرضها";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        people.forEach(p => {
+          // ensure person's data exists
+          if(!attendanceStore[monthKey][p.name]) attendanceStore[monthKey][p.name] = {};
+          const tr = document.createElement("tr");
+
+          // الاسم (sticky)
+          const tdName = document.createElement("td");
+          tdName.className = "name";
+          tdName.textContent = p.name;
+          tr.appendChild(tdName);
+
+          // النوع
+          const tdType = document.createElement("td");
+          tdType.textContent = p.type;
+          tr.appendChild(tdType);
+
+          let total = 0;
+          for(let d=1; d<=days; d++){
+            const yyyy = `${year}-${(month+1).toString().padStart(2,"0")}-${d.toString().padStart(2,"0")}`;
+            const present = !!attendanceStore[monthKey][p.name][yyyy]; // true/false or undefined
+            const td = document.createElement("td");
+            td.dataset.person = p.name;
+            td.dataset.date = yyyy;
+            td.style.cursor = "pointer";
+            td.onclick = () => {
+              toggleCell(td);
+            };
+            if(present === true){
+              td.className = "present";
+              td.textContent = "✅";
+              total++;
+            } else if(present === false){
+              td.className = "absent";
+              td.textContent = "❌";
+            } else {
+              td.className = "unknown";
+              td.textContent = "";
+            }
+            tr.appendChild(td);
+          }
+
+          // المجموع
+          const tdTotal = document.createElement("td");
+          tdTotal.textContent = total;
+          tdTotal.dataset.totalFor = p.name;
+          tr.appendChild(tdTotal);
+
+          tbody.appendChild(tr);
+        });
+      }
+
+      table.appendChild(tbody);
+
+      // عرض الجدول
+      const container = document.getElementById("tableContainer");
+      container.innerHTML = "";
+      container.appendChild(table);
+      saveAll();
+    }
+
+    /***********************
+     * تبديل حالة الخلية (حضور/غائب/غير محدد)
+     ***********************/
+    function toggleCell(td){
+      const person = td.dataset.person;
+      const date = td.dataset.date;
+      const [year,month] = date.split("-").slice(0,2);
+      const monthKey = `${year}-${month}`;
+
+      if(!attendanceStore[monthKey]) attendanceStore[monthKey] = {};
+      if(!attendanceStore[monthKey][person]) attendanceStore[monthKey][person] = {};
+
+      const current = attendanceStore[monthKey][person][date]; // true/false/undefined
+
+      // دورة القيم: undefined -> true -> false -> undefined
+      let next;
+      if(current === undefined) next = true;
+      else if(current === true) next = false;
+      else next = undefined;
+
+      if(next === undefined) delete attendanceStore[monthKey][person][date];
+      else attendanceStore[monthKey][person][date] = next;
+
+      // تحديث خلية العرض
+      if(next === true){ td.className="present"; td.textContent="✅"; }
+      else if(next === false){ td.className="absent"; td.textContent="❌"; }
+      else { td.className="unknown"; td.textContent=""; }
+
+      // تحديث الإجمالي في آخر عمود
+      const table = td.closest("table");
+      const rows = Array.from(table.tBodies[0].rows);
+      rows.forEach(r=>{
+        const name = r.querySelector("td.name").textContent;
+        const totalCell = r.querySelector(`td[data-total-for="${name}"]`) || r.lastElementChild;
+        let count = 0;
+        // count present cells in the row
+        const dataTds = Array.from(r.cells).slice(2, 2 + new Date(parseInt(year), parseInt(month)-1 + 1, 0).getDate());
+        dataTds.forEach(c => { if(c.textContent.trim() === "✅") count++; });
+        totalCell.textContent = count;
+      });
+
+      saveAll();
+    }
+
+    /***********************
+     * طباعة وCSV
+     ***********************/
+    function printReport(){
+      window.print();
+    }
+
+    function exportCSV(){
+      const year = parseInt(yearInput.value,10);
+      const month = parseInt(monthSelect.value,10);
+      const days = daysInMonth(year,month);
+      const monthKey = getMonthKey(year,month);
+
+      // Header
+      let csv = `"الاسم","النوع"`;
+      for(let d=1; d<=days; d++) csv += `,"${d}-${month+1}-${year}"`;
+      csv += `,"المجموع"\n`;
+
+      people.forEach(p=>{
+        const row = [];
+        row.push(`"${p.name}"`);
+        row.push(`"${p.type}"`);
+        let total = 0;
+        for(let d=1; d<=days; d++){
+          const dateKey = `${year}-${(month+1).toString().padStart(2,"0")}-${d.toString().padStart(2,"0")}`;
+          const val = attendanceStore[monthKey] && attendanceStore[monthKey][p.name] && (attendanceStore[monthKey][p.name][dateKey]);
+          if(val === true){ row.push('"حاضر"'); total++; }
+          else if(val === false){ row.push('"غائب"'); }
+          else row.push('""');
+        }
+        row.push(`"${total}"`);
+        csv += row.join(",") + "\n";
+      });
+
+      const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `تحضير_${monthNames[month]}_${year}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    /***********************
+     * تهيئة أولية
+     ***********************/
+    renderPeople();
+    renderReport();
+  </script>
+</body>
+</html>
